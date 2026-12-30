@@ -38,7 +38,7 @@ DB_PATH = DATA_DIR / "nefmail.db"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 ATTACHMENTS_DIR.mkdir(parents=True, exist_ok=True)
 
-app = FastAPI(title="Nef-mail API", version="1.0.0")
+app = FastAPI(title="Nef-mail API", version="1.0.0", redirect_slashes=False)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -1749,6 +1749,7 @@ async def no_cache_static(request: Request, call_next):
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/api/index.py", response_class=HTMLResponse)
 def serve_index() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "index.html"))
 
