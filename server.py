@@ -30,7 +30,8 @@ from pydantic import BaseModel, Field
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-DATA_DIR = BASE_DIR / "data"
+IS_VERCEL = bool(os.environ.get("VERCEL"))
+DATA_DIR = Path("/tmp/nefmail_data") if IS_VERCEL else (BASE_DIR / "data")
 ATTACHMENTS_DIR = DATA_DIR / "attachments"
 DB_PATH = DATA_DIR / "nefmail.db"
 
@@ -1755,6 +1756,9 @@ def serve_index() -> FileResponse:
 @app.get("/favicon.ico")
 def serve_favicon() -> FileResponse:
     return FileResponse(str(STATIC_DIR / "assets" / "favicon.png"))
+
+
+init_db()
 
 
 @app.on_event("startup")
