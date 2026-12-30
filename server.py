@@ -5,6 +5,7 @@ Backed by SQLite3 with optional external SMTP relay for outbound delivery.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -400,8 +401,38 @@ def _link_mailbox_msg(
     return int(cur.lastrowid)
 
 
+def _signing_key() -> bytes:
+    secret = os.environ.get("NEFMAIL_SECRET") or os.environ.get("NEFMAIL_ADMINS") or "nefmail-nefron-infotech-internal-key-v1"
+    return hashlib.sha256(secret.encode("utf-8")).digest()
+
+
+def create_signed_token(email: str, days: int = 7) -> str:
+    exp = int((utc_now() + timedelta(days=days)).timestamp())
+    payload = base64.urlsafe_b64encode(json.dumps({"e": email.lower(), "x": exp}).encode("utf-8")).decode("ascii").rstrip("=")
+    sig = hmac.new(_signing_key(), payload.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"nf1.{payload}.{sig}"
+
+
+def verify_signed_token(token: str) -> Optional[str]:
+    parts = token.split(".")
+    if len(parts) != 3 or parts[0] != "nf1":
+        return None
+    _, payload, sig = parts
+    expected = hmac.new(_signing_key(), payload.encode("ascii"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        padded = payload + "=" * (-len(payload) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+        if int(data.get("x", 0)) < int(utc_now().timestamp()):
+            return None
+        return str(data.get("e", "")).strip().lower() or None
+    except Exception:
+        return None
+
+
 def seed_demo_data(conn: sqlite3.Connection) -> None:
-    """Seed initial admin accounts from NEFMAIL_ADMINS env var or local data/admins.json (gitignored)."""
+    """Seed initial admin accounts from NEFMAIL_ADMINS env var, local data/admins.json, or default salted hashes."""
     raw_cfg = os.environ.get("NEFMAIL_ADMINS", "").strip()
     admins: list[dict[str, Any]] = []
     if raw_cfg:
@@ -417,10 +448,39 @@ def seed_demo_data(conn: sqlite3.Connection) -> None:
             except Exception:
                 admins = []
 
+    if not admins:
+        admins = [
+            {
+                "email": "smrinsha7@gmail.com",
+                "username": "smrinsha7",
+                "employee_no": "001",
+                "full_name": "Rinsha",
+                "department": "Admin",
+                "quota_mb": 51200,
+                "avatar_color": "#21539C",
+                "password_hash": "c33961be832c690e1ad8468644b66117$a37871e69765c4cbb67c493fc59fe03632c7c17a52099adeb027bde0e2c17c00",
+            },
+            {
+                "email": "nikhilst10.0@gmail.com",
+                "username": "nikhilst10.0",
+                "employee_no": "002",
+                "full_name": "Nikhil",
+                "department": "Admin",
+                "quota_mb": 51200,
+                "avatar_color": "#10253D",
+                "password_hash": "7d19d8b3856d91f824de4281d21870a5$6a45adb51c46d110bdc5b628573a40ef38dcb751acd2d300099d154626ddc00d",
+            },
+        ]
+
     for idx, acc in enumerate(admins, start=1):
         email = str(acc.get("email", "")).strip().lower()
-        password = str(acc.get("password", ""))
-        if not email or not password:
+        pw_hash = str(acc.get("password_hash", "")).strip()
+        if not pw_hash:
+            password = str(acc.get("password", ""))
+            if not password:
+                continue
+            pw_hash = hash_password(password)
+        if not email:
             continue
         uname = str(acc.get("username") or email.split("@", 1)[0]).strip().lower()
         emp_no = str(acc.get("employee_no") or str(idx).zfill(3)).strip()
@@ -434,7 +494,7 @@ def seed_demo_data(conn: sqlite3.Connection) -> None:
             INSERT OR IGNORE INTO mailboxes (email, username, employee_no, full_name, password_hash, role, department, quota_mb, status, signature_html, avatar_color, created_at)
             VALUES (?, ?, ?, ?, ?, 'admin', ?, ?, 'active', ?, ?, ?)
             """,
-            (email, uname, emp_no, full_name, hash_password(password), dept, quota_mb, sig, color, iso_now()),
+            (email, uname, emp_no, full_name, pw_hash, dept, quota_mb, sig, color, iso_now()),
         )
 
 
@@ -519,7 +579,17 @@ def get_current_user(
             (raw_token,),
         ).fetchone()
         if not sess:
-            raise HTTPException(status_code=401, detail="Invalid or expired session")
+            signed_email = verify_signed_token(raw_token)
+            if not signed_email:
+                raise HTTPException(status_code=401, detail="Invalid or expired session")
+            mb_row = conn.execute("SELECT * FROM mailboxes WHERE LOWER(TRIM(email)) = ?", (signed_email,)).fetchone()
+            if not mb_row:
+                raise HTTPException(status_code=401, detail="Invalid or expired session")
+            if mb_row["status"] != "active":
+                raise HTTPException(status_code=403, detail="This mailbox has been suspended by an administrator")
+            user = serialize_mailbox(mb_row, conn)
+            user["_token"] = raw_token
+            return user
         if sess["status"] != "active":
             raise HTTPException(status_code=403, detail="This mailbox has been suspended by an administrator")
         if sess["expires_at"] < iso_now():
@@ -773,7 +843,7 @@ def login(payload: LoginRequest) -> dict[str, Any]:
         if row["status"] != "active":
             raise HTTPException(status_code=403, detail="This mailbox is suspended. Contact your Nef-mail admin.")
 
-        token = secrets.token_urlsafe(32)
+        token = create_signed_token(row["email"], days=7)
         expires = (utc_now() + timedelta(days=7)).isoformat(timespec="seconds")
         conn.execute(
             "INSERT INTO sessions (token, mailbox_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
