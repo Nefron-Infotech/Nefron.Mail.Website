@@ -1,0 +1,17 @@
+# Runtime data & secrets (never commit)
+data/
+.env
+.env.*
+*.db
+*.db-shm
+*.db-wal
+
+# Python cache
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS files
+.DS_Store
+Thumbs.db
